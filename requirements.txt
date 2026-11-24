@@ -1,0 +1,39 @@
+# ============================================================
+# ASI Perception System — RUNTIME Dependencies (Raspberry Pi 5)
+# ============================================================
+# This file installs ONLY what the robot needs to run inference.
+# Install on Pi 5: pip install -r requirements.txt
+#
+# For offline training / fine-tuning on a laptop GPU, use:
+#   pip install -r requirements-dev.txt
+# ============================================================
+
+# ONNX Inference Runtime (CPU-only — Pi 5 has no GPU)
+onnxruntime>=1.17.0
+
+# YOLO inference wrapper (loads .pt OR .onnx — we use .onnx on Pi 5)
+ultralytics>=8.2.0
+
+# Computer Vision
+opencv-python>=4.9.0
+Pillow>=10.0.0
+
+# Data & Math
+numpy>=1.26.0
+
+# Config & Storage
+pyyaml>=6.0
+
+# Utilities
+tqdm>=4.66.0
+colorama>=0.4.6
+
+# Testing (lightweight — can be omitted on production Pi 5)
+pytest>=8.0.0
+pytest-cov>=4.1.0
+
+# Web UI (HITL Enrollment browser interface)
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+websockets>=12.0

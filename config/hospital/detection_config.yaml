@@ -1,0 +1,59 @@
+# Hospital Ward Monitor — Detection Configuration (Layer 2)
+# Classes recognised by the hospital YOLO model.
+# Replace 'yolo_hospital.onnx' with actual trained model file once available.
+# Until a hospital-specific model is trained, use the base YOLO model and
+# rely on 'person' class for bed occupancy checks.
+
+model:
+  path: "models/hospital/yolo_hospital.onnx"       # swap when available
+  fallback_path: "models/yolo_best.onnx"            # use container base as fallback
+  input_size: [640, 640]
+  confidence_threshold: 0.45
+  nms_threshold: 0.50
+  device: "cpu"                                     # or "cuda" if GPU present
+
+classes:
+  # --- People ---
+  - id: 0
+    name: "person"
+    color: [0, 255, 0]
+  # --- Furniture / fixtures ---
+  - id: 1
+    name: "bed"
+    color: [255, 165, 0]
+  - id: 2
+    name: "stretcher"
+    color: [255, 200, 0]
+  - id: 3
+    name: "wheelchair"
+    color: [255, 100, 0]
+  # --- Medical equipment ---
+  - id: 4
+    name: "iv_stand"
+    color: [0, 200, 255]
+  - id: 5
+    name: "monitor_screen"
+    color: [0, 100, 255]
+  - id: 6
+    name: "urine_bag"
+    color: [200, 150, 0]
+  # --- Structural ---
+  - id: 7
+    name: "doorway"
+    color: [255, 255, 255]
+  - id: 8
+    name: "sign"
+    color: [255, 255, 0]
+  # --- Hazards ---
+  - id: 9
+    name: "obstacle"
+    color: [255, 0, 0]
+  - id: 10
+    name: "wet_floor_sign"
+    color: [255, 50, 50]
+
+# Classes used for bed occupancy (person inside mattress zone)
+bed_occupancy_classes: ["person"]
+
+# Classes used for doorway passage check
+doorway_obstacle_classes: ["person", "obstacle", "wheelchair", "stretcher", "wet_floor_sign"]

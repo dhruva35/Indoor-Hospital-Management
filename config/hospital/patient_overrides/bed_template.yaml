@@ -1,0 +1,39 @@
+# Hospital Ward Monitor — Per-Bed Override Template (Layer 2)
+# Copy this file as bed_01.yaml, bed_02.yaml etc.
+# Filled in by the HITL zone registration tool at deployment.
+# Robot operator draws zones on live frame; coordinates saved here.
+
+bed_id: "BED_XX"                  # e.g. BED_01
+label: "Bed 1"                    # human-readable label shown in UI
+ward_zone: "GENERAL"              # GENERAL | ICU | HDU | ISOLATION
+active: true
+
+# ---- Zone Polygons (pixel coordinates, filled by HITL tool) ----
+zones:
+  mattress:
+    polygon: []                   # [[x1,y1],[x2,y2],...] in image px
+    description: "Mattress surface — used for occupancy detection"
+
+  monitor_screen:
+    polygon: []
+    description: "Vital signs monitor screen area — for future OCR"
+
+  iv_stand:
+    polygon: []
+    description: "IV stand position — for future IV drip monitor"
+
+  call_button:
+    polygon: []
+    description: "Patient call button area"
+
+# ---- Patient Context (optional, populated by nursing staff via UI) ----
+patient:
+  id: null                        # anonymised ID only — no PII stored here
+  expected_occupancy: true        # false for empty/discharge beds
+  observation_level: "standard"   # standard | high | continuous
+  notes: ""
+
+# ---- Alert Overrides for this bed ----
+alerts:
+  suppress_empty_alert: false
+  custom_empty_timeout_seconds: null   # null = use ward default

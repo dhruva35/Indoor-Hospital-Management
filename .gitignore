@@ -1,0 +1,58 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+*.whl
+
+# Virtual environments
+venv/
+env/
+.venv/
+ENV/
+
+# Models — large binary files, do not commit to repo
+models/
+*.onnx
+*.pt
+*.pth
+*.weights
+
+# Evidence output — patient images must NOT be committed
+evidence/
+data/reference_db/*.npz
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Test / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Logs
+*.log
+logs/
+
+# Secrets / credentials — NEVER commit these
+*.env
+.env
+secrets.yaml
+credentials.yaml
+service_account*.json
+
+# Patient data — NEVER commit (DPDP Act 2023)
+patient_overrides/bed_*.yaml
+!patient_overrides/bed_template.yaml

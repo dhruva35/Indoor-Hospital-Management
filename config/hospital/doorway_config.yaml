@@ -1,0 +1,40 @@
+# Hospital Ward Monitor — Doorway Configuration (Layer 2)
+# One entry per registered doorway in the ward.
+# Populated by HITL zone registration tool at deployment.
+# This file contains example/placeholder entries.
+
+doorways:
+  # Example — replace with real measurements at site survey
+  - id: "DW_WARD_ENTRANCE"
+    label: "Main Ward Entrance"
+    nominal_width_m: 1.80         # measured at site survey
+    min_clear_width_m: 0.90       # regulatory minimum
+    zone_polygon: []              # filled by HITL tool (pixel coords)
+    linked_signs: []              # sign IDs observed near this doorway
+    priority: "P1"                # blocked = P1 alert (main entrance)
+    notes: "PLACEHOLDER"
+
+  - id: "DW_BED_1_CURTAIN"
+    label: "Bed 1 Curtain Rail"
+    nominal_width_m: 2.00
+    min_clear_width_m: 0.90
+    zone_polygon: []
+    linked_signs: []
+    priority: "P2"
+    notes: "PLACEHOLDER"
+
+  - id: "DW_MEDICATION_ROOM"
+    label: "Medication Room Door"
+    nominal_width_m: 0.90
+    min_clear_width_m: 0.80
+    zone_polygon: []
+    linked_signs: ["SIGN_STAFF_ONLY"]
+    priority: "P2"
+    notes: "PLACEHOLDER"
+
+# Global doorway observer settings (can override ward_defaults.yaml)
+observer_settings:
+  use_depth_sensor: true          # set false if no depth camera available
+  depth_topic: "/camera/depth/image_raw"
+  rgb_topic: "/camera/color/image_raw"
+  publish_rate_hz: 5

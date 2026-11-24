@@ -1,0 +1,75 @@
+# Hospital Ward Monitor — Ward Defaults (Layer 2)
+# ALL clinical thresholds are PLACEHOLDERS.
+# Must be reviewed and signed off by hospital clinical team before live use.
+# Do NOT treat these values as medically validated.
+
+ward:
+  name: "PLACEHOLDER - Set at deployment"
+  ward_type: "general"            # general | icu | hdu | paediatric
+  total_beds: 10                  # update at deployment
+  pilot_site: "AIIMS New Delhi"   # pilot target
+
+# ---- Bed Occupancy ----
+bed_occupancy:
+  confidence_threshold: 0.60      # min detection confidence to call a bed occupied
+  min_overlap_ratio: 0.30         # IoU of person bbox vs mattress zone to count as in-bed
+  consecutive_frames_required: 3  # frames before state is flipped
+  empty_hold_seconds: 5.0         # stay "occupied" for N secs after person leaves (avoids flicker)
+
+# ---- Doorway Observer ----
+doorway:
+  min_clear_width_m: 0.90         # hospital ADA/NBC standard: 900 mm minimum clear passage
+  obstacle_confidence_threshold: 0.50
+  consecutive_clear_frames: 3     # require 3 consecutive clean frames before reporting clear
+  consecutive_blocked_frames: 1   # one bad frame = warn immediately
+  depth_obstacle_distance_m: 1.5  # obstacle within this range counts as blocking
+  recheck_interval_seconds: 2.0
+
+# ---- Restricted Sign Reader ----
+sign_reader:
+  ocr_confidence_threshold: 0.60
+  min_text_height_px: 12
+  scan_interval_seconds: 5.0      # only rescan if robot hasn't moved
+  restricted_keywords:            # PLACEHOLDER — add hospital-specific signage
+    - "MRI"
+    - "X-RAY"
+    - "RADIATION"
+    - "OPERATING THEATRE"
+    - "OT"
+    - "STAFF ONLY"
+    - "NO ENTRY"
+    - "ISOLATION"
+    - "STERILE AREA"
+  language_hints: ["en"]
+
+# ---- Alert Priority (PLACEHOLDER — clinical sign-off required) ----
+alerts:
+  p1:
+    label: "Immediate"
+    color: "#FF0000"
+    persistence_seconds: 30
+    description: "Safety-critical — act now"
+  p2:
+    label: "Urgent"
+    color: "#FF8C00"
+    persistence_seconds: 60
+    description: "Clinical attention needed soon"
+  p3:
+    label: "Advisory"
+    color: "#FFD700"
+    persistence_seconds: 120
+    description: "Informational, log and monitor"
+
+  # Doorway alert rules
+  doorway_blocked_p1_seconds: 10   # blocked doorway for >10s = P1
+  doorway_blocked_p2_seconds: 5    # blocked 5-10s = P2
+
+  # Bed occupancy alert rules
+  bed_empty_unexpected_p2_seconds: 60  # patient unexpectedly gone >60s = P2
+
+# ---- Image Quality Gates (same as container base) ----
+quality:
+  min_brightness: 40
+  max_brightness: 220
+  max_blur_variance: 100.0
+  min_resolution: [320, 240]
