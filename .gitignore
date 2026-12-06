@@ -24,9 +24,11 @@ models/
 *.pth
 *.weights
 
-# Evidence output — patient images must NOT be committed
+# Evidence & Datasets — do not commit large image datasets or zips
 evidence/
 data/reference_db/*.npz
+data/datasets/
+data/*.zip
 
 # IDE
 .vscode/

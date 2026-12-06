@@ -37,10 +37,10 @@ When the Nav team provides the bag file and topic names:
 # ==========================================================================
 # CONFIRMED TOPIC NAMES (from Nav Team ROS2 bag files)
 # ==========================================================================
-TOPIC_CAMERA_COMPRESSED = "/benchmark/camera/image/compressed"  # sensor_msgs/CompressedImage (640x480)
+TOPIC_CAMERA_COMPRESSED = "/benchmark/camera/image/compressed"  # sensor_msgs/CompressedImage
 TOPIC_LOCALIZED_POSE    = "/benchmark/localized_pose"           # geometry_msgs/PoseStamped (x, y, z, quat)
 TOPIC_ODOM              = "/odom"                               # nav_msgs/Odometry
-TOPIC_GROUND_TRUTH      = "/niihan/ground_truth"                # nav_msgs/Odometry
+TOPIC_GROUND_TRUTH      = "/warehouse/ground_truth"             # nav_msgs/Odometry
 TOPIC_TF                = "/tf"                                 # tf2_msgs/TFMessage
 TOPIC_DETECTIONS        = "/perception/detections"              # Outbound JSON detections
 TOPIC_EVIDENCE          = "/perception/evidence_events"         # Outbound JSON alert evidence events
@@ -60,7 +60,7 @@ TOPIC_DEPTH_IMAGE       = "/camera/depth/image_raw"
 
 # Legacy topic aliases:
 TOPIC_CAMERA_RGB        = TOPIC_CAMERA_COMPRESSED
-TOPIC_CAMERA_INFO       = "/benchmark/camera/camera_info"
+TOPIC_CAMERA_INFO       = "/warehouse/sensors/panoramic/front/camera_info"
 # ==========================================================================
 
 import sys

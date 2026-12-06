@@ -4,39 +4,40 @@ scripts/hospital/ward_patrol.py
 Layer 3 — Use Case Script (Hospital Ward Monitor)
 Orchestrator: Ward Patrol Pipeline
 
-Ties together all three active use cases:
-  1. Doorway & Passage Observer
-  2. Restricted Sign Reader
-  3. Bed Occupancy Check
+Runs active hospital perception modules:
+  1. Doorway & Passage Observer  (static zone OR dynamic YOLO 'doorway')
+  2. Bed Occupancy Check         (static bed_XX.yaml OR dynamic YOLO 'bed')
+  3. Restricted Sign Reader      (optional, when scan_signs=True)
 
-This script is the main entry point for the hospital perception system.
-It reads from a camera (live or ROS2 bag replay) and publishes results
-via src/ros2_node.py.
+Usage (offline video file inference)
+------------------------------------
+  python scripts/hospital/ward_patrol.py --video path/to/01_doorway_clear.mp4 --headless --output evidence/out.mp4
 
-Usage (standalone test, no ROS2)
----------------------------------
-  python scripts/hospital/ward_patrol.py --config config/hospital/ward_defaults.yaml
-
-Usage (with ROS2)
------------------
-  Run via src/ros2_node.py which calls WardPatrolPipeline.process_frame()
-  on each incoming frame.
+Usage (live webcam)
+-------------------
+  python scripts/hospital/ward_patrol.py --camera 0
 """
 
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from pathlib import Path
 from typing import Optional
 
+import cv2
 import numpy as np
 import yaml
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 # Layer 1 — Base engine
 from src.detector import Detector
 from src.image_quality import ImageQualityChecker
-from src.doorway_observer import DoorwayObserver, DoorState
+from src.doorway_observer import DoorwayObserver, DoorState, PassageState
 from src.bed_state_registry import BedStateRegistry
 from src.alert_engine import AlertEngine, AlertPriority
 
@@ -47,17 +48,26 @@ from scripts.hospital.sign_reader import SignReader
 logger = logging.getLogger(__name__)
 
 
+def _normalize_detections(raw_dets: list[dict]) -> list[dict]:
+    """Convert Detector output keys into standard hospital {x1,y1,x2,y2,class_name,confidence}."""
+    norm = []
+    for d in raw_dets:
+        x1, y1, x2, y2 = d.get("bbox_xyxy", [0, 0, 0, 0])
+        norm.append({
+            "x1":         int(x1),
+            "y1":         int(y1),
+            "x2":         int(x2),
+            "y2":         int(y2),
+            "class_name": d.get("object_class", d.get("class_name", "unknown")),
+            "class_id":   d.get("class_id", -1),
+            "confidence": float(d.get("detection_confidence", d.get("confidence", 0.0))),
+        })
+    return norm
+
+
 class WardPatrolPipeline:
     """
     Main pipeline for hospital ward perception.
-
-    Parameters
-    ----------
-    ward_cfg_path     : path to config/hospital/ward_defaults.yaml
-    detection_cfg_path: path to config/hospital/detection_config.yaml
-    doorway_cfg_path  : path to config/hospital/doorway_config.yaml
-    bed_zones         : dict {bed_id: {"mattress": [[x,y],...], ...}}
-                        loaded from patient_overrides/*.yaml at startup
     """
 
     def __init__(
@@ -67,25 +77,31 @@ class WardPatrolPipeline:
         doorway_cfg_path: str = "config/hospital/doorway_config.yaml",
         bed_zones: Optional[dict] = None,
     ):
-        # --- Load configs ---
         self.ward_cfg      = self._load_yaml(ward_cfg_path)
         self.detection_cfg = self._load_yaml(detection_cfg_path)
         self.doorway_cfg   = self._load_yaml(doorway_cfg_path)
 
-        # --- Layer 1: Base engine ---
-        self.detector = Detector(self.detection_cfg)
-        self.quality  = ImageQualityChecker(self.ward_cfg.get("quality", {}))
+        # Layer 1 — Base engine
+        self.detector = Detector(detection_cfg_path)
+        self.quality  = ImageQualityChecker()
+        q_cfg = self.ward_cfg.get("quality", {})
+        if q_cfg:
+            self.quality.min_brightness = q_cfg.get("min_brightness", self.quality.min_brightness)
+            self.quality.max_brightness = q_cfg.get("max_brightness", self.quality.max_brightness)
+            self.quality.min_blur_score = q_cfg.get("max_blur_variance", self.quality.min_blur_score)
 
-        # --- Shared state ---
+        # Shared state
         self.bed_registry = BedStateRegistry(self.ward_cfg)
         self.alert_engine = AlertEngine(self.ward_cfg)
 
-        # --- Doorway observers (one per registered doorway) ---
+        # Doorway observers (registered + dynamic AUTO fallback)
         doorway_list = self.doorway_cfg.get("doorways", [])
         obs_settings = self.doorway_cfg.get("observer_settings", {})
-        merged_dw_cfg = {**self.ward_cfg.get("doorway", {}), **obs_settings}
+        self._merged_dw_cfg = {**self.ward_cfg.get("doorway", {}), **obs_settings}
 
-        self.doorway_observers: dict[str, DoorwayObserver] = {}
+        self.doorway_observers: dict[str, DoorwayObserver] = {
+            "AUTO_DOORWAY": DoorwayObserver("AUTO_DOORWAY", self._merged_dw_cfg)
+        }
         self._doorway_boxes: dict[str, dict] = {}
         for dw in doorway_list:
             dw_id = dw["id"]
@@ -97,9 +113,9 @@ class WardPatrolPipeline:
                     "x1": min(xs), "y1": min(ys),
                     "x2": max(xs), "y2": max(ys),
                 }
-            self.doorway_observers[dw_id] = DoorwayObserver(dw_id, merged_dw_cfg)
+            self.doorway_observers[dw_id] = DoorwayObserver(dw_id, self._merged_dw_cfg)
 
-        # --- Bed zones ---
+        # Static bed zones (if registered)
         self._bed_zones: dict[str, list] = {}
         if bed_zones:
             for bed_id, zones in bed_zones.items():
@@ -108,7 +124,6 @@ class WardPatrolPipeline:
                 polygon  = mattress.get("polygon", []) if isinstance(mattress, dict) else mattress
                 self._bed_zones[bed_id] = polygon
 
-        # --- Use case scripts ---
         self.bed_checker = BedOccupancyChecker(self.bed_registry, self.ward_cfg)
 
         doorway_map = {
@@ -118,125 +133,114 @@ class WardPatrolPipeline:
         }
         self.sign_reader = SignReader(self.ward_cfg, doorway_map)
 
-        logger.info(
-            "WardPatrolPipeline ready: %d doorway(s), %d bed(s)",
-            len(self.doorway_observers),
-            len(self._bed_zones),
-        )
-
-    # ------------------------------------------------------------------
-    # Main processing entry point
-    # ------------------------------------------------------------------
-
     def process_frame(
         self,
-        rgb_frame: np.ndarray,
+        bgr_frame: np.ndarray,
         depth_frame: Optional[np.ndarray] = None,
-        active_doorway_id: Optional[str] = None,
+        active_doorway_id: Optional[str] = "AUTO_DOORWAY",
         scan_signs: bool = False,
     ) -> dict:
         """
-        Process one camera frame through all active perception modules.
-
-        Parameters
-        ----------
-        rgb_frame         : (H, W, 3) uint8 RGB image
-        depth_frame       : (H, W) float32 depth in metres, or None
-        active_doorway_id : doorway currently in robot's FOV (or None)
-        scan_signs        : if True, run OCR sign scan this frame
-
-        Returns
-        -------
-        dict with keys: quality, doorway, bed_occupancy, hazards, alerts
+        Process one BGR camera frame through active perception modules.
         """
         output: dict = {
-            "timestamp":    time.time(),
-            "quality":      None,
-            "doorway":      None,
+            "timestamp":     time.time(),
+            "quality":       None,
+            "detections":    [],
+            "doorway":       None,
             "bed_occupancy": [],
-            "hazards":      [],
-            "alerts":       [],
+            "hazards":       [],
+            "alerts":        [],
         }
 
-        # --- Quality gate ---
-        quality_result = self.quality.check(rgb_frame)
+        quality_result = self.quality.check(bgr_frame)
         output["quality"] = quality_result
-        if not quality_result.get("passed", True):
-            logger.debug("Frame failed quality gate: %s", quality_result.get("reason"))
+        if quality_result.get("quality") == "UNUSABLE":
             return output
 
-        # --- YOLO detection ---
-        detections = self.detector.detect(rgb_frame)
+        # YOLO detection (expects BGR)
+        raw_dets = self.detector.detect(bgr_frame)
+        detections = _normalize_detections(raw_dets)
+        output["detections"] = detections
 
-        # --- UC1: Doorway observer ---
+        # --- UC1: Doorway Observer (static polygon OR largest YOLO 'doorway' box) ---
         if active_doorway_id and active_doorway_id in self.doorway_observers:
             dw_box = self._doorway_boxes.get(active_doorway_id, {})
-            obstacle_classes = self.detection_cfg.get(
+            obstacle_classes = set(self.detection_cfg.get(
                 "doorway_obstacle_classes",
-                ["person", "obstacle", "wheelchair", "stretcher", "wet_floor_sign"]
-            )
-            obstacle_boxes = [d for d in detections if d.get("class_name") in obstacle_classes]
+                ["person", "obstacle", "wheelchair", "stretcher", "wet_floor_sign"],
+            ))
+            obstacle_boxes = [d for d in detections if d["class_name"] in obstacle_classes]
 
-            obs = self.doorway_observers[active_doorway_id].observe(
-                obstacle_boxes=obstacle_boxes,
-                doorway_box=dw_box,
-                depth_map=depth_frame,
-                door_state=DoorState.UNKNOWN,
-            )
-            output["doorway"] = obs.to_dict()
+            if not dw_box:
+                dw_dets = [d for d in detections if d["class_name"] == "doorway"]
+                if dw_dets:
+                    best_dw = max(dw_dets, key=lambda b: (b["x2"] - b["x1"]) * (b["y2"] - b["y1"]))
+                    dw_box = {"x1": best_dw["x1"], "y1": best_dw["y1"], "x2": best_dw["x2"], "y2": best_dw["y2"]}
+                else:
+                    # Fallback when robot is right in front of a large blocking obstacle and door posts leave FOV
+                    fh, fw = bgr_frame.shape[:2]
+                    large_obs = [
+                        o for o in obstacle_boxes
+                        if ((o["x2"] - o["x1"]) * (o["y2"] - o["y1"])) >= 0.15 * (fw * fh)
+                    ]
+                    if large_obs:
+                        dw_box = {"x1": int(0.15 * fw), "y1": int(0.10 * fh), "x2": int(0.85 * fw), "y2": int(0.95 * fh)}
 
-            # Raise alert if blocked
-            self._handle_doorway_alerts(obs, active_doorway_id)
+            if dw_box:
+                obs = self.doorway_observers[active_doorway_id].observe(
+                    obstacle_boxes=obstacle_boxes,
+                    doorway_box=dw_box,
+                    depth_map=depth_frame,
+                    door_state=DoorState.UNKNOWN,
+                )
+                output["doorway"] = obs.to_dict()
+                self._handle_doorway_alerts(obs, active_doorway_id)
 
-        # --- UC2: Sign reader (OCR — run less frequently) ---
+        # --- UC2: Restricted Sign Reader (disabled unless scan_signs=True) ---
         if scan_signs:
-            sign_detections = [d for d in detections if d.get("class_name") == "sign"]
-            hazards = self.sign_reader.scan_frame(
+            sign_dets = [d for d in detections if d["class_name"] == "sign"]
+            rgb_frame = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
+            output["hazards"] = self.sign_reader.scan_frame(
                 rgb_frame,
-                sign_bboxes=sign_detections if sign_detections else None,
+                sign_bboxes=sign_dets if sign_dets else None,
                 linked_doorway_id=active_doorway_id,
             )
-            output["hazards"] = hazards
 
-        # --- UC3: Bed occupancy ---
-        if self._bed_zones:
+        # --- UC3: Bed Occupancy (static bed_zones OR dynamic YOLO 'bed' detections) ---
+        zones_to_check = dict(self._bed_zones)
+        if not zones_to_check:
+            bed_dets = sorted(
+                [d for d in detections if d["class_name"] == "bed"],
+                key=lambda b: b["x1"],
+            )
+            for idx, bd in enumerate(bed_dets, start=1):
+                bid = f"BED_{idx:02d}"
+                # Slight upward expansion over mattress so patient torso overlaps cleanly
+                h_pad = int(0.15 * (bd["y2"] - bd["y1"]))
+                y1 = max(0, bd["y1"] - h_pad)
+                zones_to_check[bid] = [[bd["x1"], y1], [bd["x2"], y1], [bd["x2"], bd["y2"]], [bd["x1"], bd["y2"]]]
+
+        if zones_to_check:
             occupancy_results = self.bed_checker.check_all_beds(
                 detections=detections,
-                bed_zones=self._bed_zones,
+                bed_zones=zones_to_check,
             )
             output["bed_occupancy"] = occupancy_results
             self._handle_bed_alerts(occupancy_results)
 
-        # --- Collect active alerts ---
         self.alert_engine.cleanup_expired()
         output["alerts"] = [a.to_dict() for a in self.alert_engine.active_alerts()]
-
         return output
 
-    # ------------------------------------------------------------------
-    # Alert routing helpers
-    # ------------------------------------------------------------------
-
     def _handle_doorway_alerts(self, obs, doorway_id: str) -> None:
-        from src.doorway_observer import PassageState
         alerts_cfg = self.ward_cfg.get("alerts", {})
         p1_s = alerts_cfg.get("doorway_blocked_p1_seconds", 10)
 
         if obs.passage_state == PassageState.BLOCKED:
-            # Determine priority based on how long it's been blocked
-            # (AlertEngine de-duplicates; timestamp from first raise is preserved)
             existing = self.alert_engine.active_alerts_for_bed(doorway_id)
-            blocked_since = None
-            for a in existing:
-                if a.condition_key == "doorway_blocked":
-                    blocked_since = a.timestamp
-                    break
-
-            if blocked_since and (time.time() - blocked_since) > p1_s:
-                priority = AlertPriority.P1
-            else:
-                priority = AlertPriority.P2
-
+            blocked_since = next((a.timestamp for a in existing if a.condition_key == "doorway_blocked"), None)
+            priority = AlertPriority.P1 if (blocked_since and (time.time() - blocked_since) > p1_s) else AlertPriority.P2
             self.alert_engine.raise_alert(
                 bed_id=doorway_id,
                 condition_key="doorway_blocked",
@@ -269,10 +273,6 @@ class WardPatrolPipeline:
             else:
                 self.alert_engine.resolve(bed_id, "bed_empty_unexpected")
 
-    # ------------------------------------------------------------------
-    # Static helpers
-    # ------------------------------------------------------------------
-
     @staticmethod
     def _load_yaml(path: str) -> dict:
         p = Path(path)
@@ -283,21 +283,68 @@ class WardPatrolPipeline:
             return yaml.safe_load(f) or {}
 
 
-# ---------------------------------------------------------------------------
-# Standalone test entry point (no ROS2 needed)
-# ---------------------------------------------------------------------------
+def annotate_frame(frame: np.ndarray, result: dict, frame_idx: Optional[int] = None) -> np.ndarray:
+    """Draw YOLO boxes + clean dark HUD panel onto a BGR frame."""
+    vis = frame.copy()
+    color_map = {
+        "person":   (0, 255, 0),      # green
+        "bed":      (255, 200, 0),    # cyan-blue
+        "doorway":  (0, 215, 255),    # gold
+        "obstacle": (0, 0, 255),      # red
+    }
+    for d in result.get("detections", []):
+        col = color_map.get(d["class_name"], (200, 200, 200))
+        cv2.rectangle(vis, (d["x1"], d["y1"]), (d["x2"], d["y2"]), col, 2)
+        lbl = f"{d['class_name']} {d['confidence']:.2f}"
+        (tw, th), _ = cv2.getTextSize(lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.58, 2)
+        ly = max(th + 8, d["y1"])
+        cv2.rectangle(vis, (d["x1"], ly - th - 8), (d["x1"] + tw + 8, ly), col, -1)
+        cv2.putText(vis, lbl, (d["x1"] + 4, ly - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 0, 0), 2)
+
+    # HUD lines
+    hud_lines = []
+    dw = result.get("doorway")
+    if dw:
+        pstate = dw["passage_state"].upper()
+        dw_col = (0, 0, 255) if pstate == "BLOCKED" else ((0, 255, 0) if pstate == "CLEAR" else (0, 215, 255))
+        hud_lines.append((f"DOORWAY: {pstate}", dw_col))
+    for b in result.get("bed_occupancy", []):
+        ostate = b["occupancy_state"].upper()
+        b_col = (0, 255, 0) if ostate == "OCCUPIED" else ((0, 140, 255) if ostate == "EMPTY" else (0, 215, 255))
+        hud_lines.append((f"{b['bed_id']}: {ostate}", b_col))
+    if not hud_lines:
+        hud_lines.append(("PATROL: SCANNING...", (0, 215, 255)))
+    if frame_idx is not None:
+        hud_lines.append((f"Frame: {frame_idx}", (220, 220, 220)))
+
+    # Semi-transparent dark backdrop for readability
+    box_h = 18 + len(hud_lines) * 32
+    overlay = vis.copy()
+    cv2.rectangle(overlay, (12, 12), (370, box_h), (15, 15, 15), -1)
+    cv2.addWeighted(overlay, 0.65, vis, 0.35, 0, vis)
+    cv2.rectangle(vis, (12, 12), (370, box_h), (0, 215, 255), 1)
+
+    y_cursor = 40
+    for text, col in hud_lines:
+        cv2.putText(vis, text, (24, y_cursor), cv2.FONT_HERSHEY_SIMPLEX, 0.78, col, 2)
+        y_cursor += 32
+
+    return vis
+
 
 if __name__ == "__main__":
     import argparse
-    import cv2
 
     logging.basicConfig(level=logging.INFO)
-
-    parser = argparse.ArgumentParser(description="Ward Patrol — standalone test")
-    parser.add_argument("--config",    default="config/hospital/ward_defaults.yaml")
+    parser = argparse.ArgumentParser(description="Ward Patrol — Offline Video or Webcam Inference")
+    parser.add_argument("--config",     default="config/hospital/ward_defaults.yaml")
     parser.add_argument("--det-config", default="config/hospital/detection_config.yaml")
     parser.add_argument("--dw-config",  default="config/hospital/doorway_config.yaml")
-    parser.add_argument("--camera",    type=int, default=0, help="Camera device index")
+    parser.add_argument("--video",      default=None, help="Path to MP4 video file")
+    parser.add_argument("--camera",     type=int, default=0, help="Webcam index if --video omitted")
+    parser.add_argument("--output",     default=None, help="Optional annotated MP4 output path")
+    parser.add_argument("--step",       type=int, default=1, help="Process every Nth frame")
+    parser.add_argument("--headless",   action="store_true", help="Do not open GUI window")
     args = parser.parse_args()
 
     pipeline = WardPatrolPipeline(
@@ -306,40 +353,62 @@ if __name__ == "__main__":
         doorway_cfg_path=args.dw_config,
     )
 
-    cap = cv2.VideoCapture(args.camera)
+    source = args.video if args.video else args.camera
+    cap = cv2.VideoCapture(source)
     if not cap.isOpened():
-        logger.error("Cannot open camera %d", args.camera)
+        logger.error("Cannot open source: %s", source)
         raise SystemExit(1)
 
-    logger.info("Ward patrol started. Press Q to quit.")
-    frame_count = 0
+    writer = None
+    if args.output:
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps = cap.get(cv2.CAP_PROP_FPS) or 15.0
+        writer = cv2.VideoWriter(args.output, cv2.VideoWriter_fourcc(*"mp4v"), fps / max(1, args.step), (w, h))
+
+    frame_idx = 0
+    processed = 0
+    det_counts: dict[str, int] = {}
+    doorway_states: dict[str, int] = {}
+    bed_states: dict[str, int] = {}
 
     while True:
         ret, frame = cap.read()
         if not ret:
             break
+        if frame_idx % args.step != 0:
+            frame_idx += 1
+            continue
 
-        frame_count += 1
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        result = pipeline.process_frame(bgr_frame=frame, scan_signs=False)
+        processed += 1
 
-        # Run signs scan every 10 frames (OCR is slow)
-        result = pipeline.process_frame(
-            rgb_frame=rgb,
-            scan_signs=(frame_count % 10 == 0),
-        )
+        for d in result["detections"]:
+            det_counts[d["class_name"]] = det_counts.get(d["class_name"], 0) + 1
+        if result["doorway"]:
+            ps = result["doorway"]["passage_state"]
+            doorway_states[ps] = doorway_states.get(ps, 0) + 1
+        for b in result["bed_occupancy"]:
+            os_val = b["occupancy_state"]
+            bed_states[os_val] = bed_states.get(os_val, 0) + 1
 
-        # Overlay alert count on frame
-        n_alerts = len(result.get("alerts", []))
-        cv2.putText(
-            frame,
-            f"Alerts: {n_alerts}  Beds: {len(result.get('bed_occupancy', []))}",
-            (10, 30),
-            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2,
-        )
-        cv2.imshow("Ward Patrol", frame)
+        vis = annotate_frame(frame, result, frame_idx=frame_idx)
+        if writer:
+            writer.write(vis)
+        if not args.headless:
+            disp = cv2.resize(vis, (1280, 720)) if vis.shape[1] > 1280 else vis
+            cv2.imshow("Ward Patrol - Live ONNX Inference (Press Q to quit)", disp)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
 
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
+        frame_idx += 1
 
     cap.release()
-    cv2.destroyAllWindows()
+    if writer:
+        writer.release()
+    if not args.headless:
+        cv2.destroyAllWindows()
+
+    print(f"Processed {processed} frames | Detections: {det_counts}")
+    print(f"Doorway states: {doorway_states} | Bed states: {bed_states}")

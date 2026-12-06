@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>HOSPITAL Ward Monitor — HITL Studio</title>
+<link rel="stylesheet" href="/static/style.css" />
+<style>
+  .video-select {
+    background: var(--panel2);
+    color: var(--accent);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    max-width: 240px;
+  }
+  .mode-tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .mode-tab {
+    flex: 1;
+    padding: 7px 8px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: center;
+  }
+  .mode-tab.active {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: rgba(255, 215, 0, 0.10);
+  }
+  .class-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .cls-btn {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 7px 10px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.12s;
+  }
+  .cls-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: rgba(255, 215, 0, 0.10);
+  }
+  .cls-count {
+    font-size: 11px;
+    color: var(--muted);
+    background: #0d0d0d;
+    padding: 1px 6px;
+    border-radius: 10px;
+  }
+  .box-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 5px 8px;
+    margin-bottom: 4px;
+    background: var(--panel2);
+    border-left: 3px solid var(--accent);
+    border-radius: 4px;
+    font-size: 11px;
+  }
+  .saved-box-rect {
+    fill: rgba(57, 255, 20, 0.14);
+    stroke: #39FF14;
+    stroke-width: 2;
+  }
+  .saved-box-label {
+    fill: #39FF14;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .manual-box-rect {
+    fill: rgba(255, 215, 0, 0.18);
+    stroke: #FFD700;
+    stroke-width: 2.5;
+  }
+  .hidden-panel { display: none !important; }
+  .zone-field { margin-bottom: 8px; }
+  .zone-field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .zone-select, .zone-input {
+    width: 100%;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 6px 8px;
+    border-radius: var(--radius);
+    font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-brand">
+    <span class="topbar-logo">✚</span>
+    <span class="topbar-title">HOSPITAL WARD MONITOR</span>
+    <span class="topbar-sub">HITL Dataset &amp; Zone Studio</span>
+  </div>
+  <div class="topbar-status">
+    <select id="video-select" class="video-select" title="Switch sim video"></select>
+    <span id="hdr-img-count" class="hdr-pill">Images: 0</span>
+    <span id="hdr-box-count" class="hdr-pill hdr-pill-green">Boxes: 0</span>
+  </div>
+  <div class="topbar-actions">
+    <button class="btn-sm btn-outline" id="btn-load-video">📂 Path</button>
+    <button class="btn-sm btn-primary" id="btn-export">⬇ Export Kaggle ZIP</button>
+  </div>
+</header>
+
+<div id="toast" class="toast hidden"></div>
+
+<div id="modal-video" class="modal-overlay hidden">
+  <div class="modal-box">
+    <h2 class="modal-title">Load Video Path</h2>
+    <p class="modal-hint">Enter path to an MP4 video file.</p>
+    <input type="text" id="modal-video-path" class="modal-input" placeholder="C:\Users\...\01_doorway_clear.mp4" />
+    <div class="modal-actions">
+      <button class="btn-sm btn-outline" id="btn-modal-cancel">Cancel</button>
+      <button class="btn-sm btn-primary" id="btn-modal-load">Load</button>
+    </div>
+  </div>
+</div>
+
+<main class="workspace">
+  <!-- LEFT COLUMN: Video Player -->
+  <section class="col col-video">
+    <div class="panel-label">SIM / CAMERA FEED</div>
+    <div class="canvas-wrap" id="canvas-wrap">
+      <canvas id="video-canvas"></canvas>
+      <svg id="bbox-svg" class="bbox-svg">
+        <g id="svg-saved-layer"></g>
+        <g id="svg-manual-layer"></g>
+        <g id="svg-drawing-layer"></g>
+      </svg>
+      <div id="no-video-placeholder" class="no-video-msg">
+        <div>📂</div>
+        <div>Select a video above to begin</div>
+      </div>
+    </div>
+
+    <div class="scrubber-row">
+      <span id="frame-current" class="frame-num">0</span>
+      <input type="range" id="scrubber" class="scrubber" min="0" max="1000" value="0" />
+      <span id="frame-total" class="frame-num muted">/ 0</span>
+    </div>
+    <div class="time-row">
+      <span id="time-current" class="time-lbl">0.0s</span>
+      <span id="time-duration" class="time-lbl muted">/ 0.0s</span>
+    </div>
+
+    <div class="controls-row">
+      <button class="ctrl-btn" id="btn-prev30">⏮ 30</button>
+      <button class="ctrl-btn" id="btn-prev5">◀ 5</button>
+      <button class="ctrl-btn ctrl-btn-play" id="btn-play">▶</button>
+      <button class="ctrl-btn" id="btn-next5">5 ▶</button>
+      <button class="ctrl-btn" id="btn-next30">30 ⏭</button>
+      <select id="speed-select" class="speed-select">
+        <option value="0.5">0.5×</option>
+        <option value="1" selected>1×</option>
+        <option value="2">2×</option>
+        <option value="4">4×</option>
+      </select>
+    </div>
+
+    <div class="mode-row">
+      <span id="mode-badge" class="badge badge-paused">PAUSED</span>
+      <span id="frame-boxes-badge" class="muted small">0 saved boxes on frame</span>
+      <button class="btn-sm btn-outline" id="btn-undo-box" style="padding:2px 8px;font-size:11px;">↩ Undo Box</button>
+      <button class="btn-sm btn-outline" id="btn-clear-frame" style="padding:2px 8px;font-size:11px;">✕ Clear Frame</button>
+    </div>
+  </section>
+
+  <!-- CENTER COLUMN: Crop Preview + Saved Boxes -->
+  <section class="col col-center">
+    <div class="panel-label">ACTIVE BOX PREVIEW</div>
+    <div class="crop-card">
+      <canvas id="crop-canvas" width="220" height="160"></canvas>
+      <div id="crop-placeholder" class="crop-placeholder">Drag a box on the video frame</div>
+    </div>
+
+    <div class="quality-block">
+      <div class="quality-row">
+        <span class="ql">Quality</span>
+        <span id="q-status" class="q-badge q-unknown">—</span>
+      </div>
+      <div class="quality-row">
+        <span class="ql">Blur</span>
+        <div class="q-bar-wrap"><div id="q-blur-bar" class="q-bar"></div></div>
+        <span id="q-blur-val" class="q-val">—</span>
+      </div>
+      <div class="quality-row">
+        <span class="ql">Bright</span>
+        <div class="q-bar-wrap"><div id="q-bri-bar" class="q-bar"></div></div>
+        <span id="q-bri-val" class="q-val">—</span>
+      </div>
+    </div>
+
+    <div class="bbox-info">
+      <span class="dim-label">Box px</span>
+      <span id="bbox-coords" class="bbox-coords muted">—</span>
+    </div>
+
+    <div class="proposal-list-wrap">
+      <div class="panel-label small">SAVED BOXES ON THIS FRAME</div>
+      <ul id="saved-boxes-list" class="proposal-list">
+        <li class="proposal-empty">No boxes saved on this frame yet</li>
+      </ul>
+    </div>
+
+    <div class="help-tip">
+      <span>1. Drag box around object on video</span><br>
+      <span>2. Click a class button on right to save</span><br>
+      <span>3. Repeat for multiple objects/frames</span><br>
+      <span>4. Click Export Kaggle ZIP when done</span>
+    </div>
+  </section>
+
+  <!-- RIGHT COLUMN: Labeling & Zone Registration -->
+  <section class="col col-right">
+    <div class="mode-tabs">
+      <button class="mode-tab active" id="tab-yolo">🏷 YOLO Dataset</button>
+      <button class="mode-tab" id="tab-zone">📐 Zone Config</button>
+    </div>
+
+    <!-- Panel 1: YOLO Dataset Classes -->
+    <div id="panel-yolo">
+      <div class="qa-label">CLICK CLASS TO SAVE ACTIVE BOX</div>
+      <div id="class-grid" class="class-grid"></div>
+    </div>
+
+    <!-- Panel 2: HITL Zone Config YAML -->
+    <div id="panel-zone" class="hidden-panel">
+      <div class="qa-label">REGISTER WARD ZONE TO YAML</div>
+      <div class="zone-field">
+        <label>Zone Type</label>
+        <select id="zone-type" class="zone-select">
+          <option value="doorway">Doorway Threshold (doorway_config.yaml)</option>
+          <option value="mattress">Bed Mattress Zone (bed_XX.yaml)</option>
+          <option value="monitor_screen">Monitor Screen Zone (bed_XX.yaml)</option>
+          <option value="iv_stand">IV Stand Zone (bed_XX.yaml)</option>
+        </select>
+      </div>
+      <div class="zone-field">
+        <label>Target ID</label>
+        <input id="zone-target-id" class="zone-input" value="DW_WARD_ENTRANCE" placeholder="DW_WARD_ENTRANCE or BED_01" />
+      </div>
+      <div class="zone-field">
+        <label>Human Label (optional)</label>
+        <input id="zone-label" class="zone-input" placeholder="e.g. Main Ward Entrance" />
+      </div>
+      <button class="btn-export-full" id="btn-save-zone" style="margin-bottom:12px;">💾 Save Zone Polygon to YAML</button>
+      <div class="qa-label">REGISTERED ZONES</div>
+      <div id="zones-summary" class="muted small" style="line-height:1.5;">Loading...</div>
+    </div>
+
+    <div class="export-block">
+      <button class="btn-export-full" id="btn-export-bottom">⬇ Export Kaggle YOLOv8 ZIP</button>
+      <div id="export-info" class="export-info muted small">Includes train/val split + data.yaml</div>
+    </div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

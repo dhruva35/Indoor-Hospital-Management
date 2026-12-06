@@ -22,13 +22,29 @@ class Detector:
     """
 
     def __init__(self, config_path: str = "config/detection_config.yaml"):
-        with open(config_path, "r") as f:
-            self.config = yaml.safe_load(f)
-        
-        self.confidence_threshold = self.config.get("confidence_threshold", 0.5)
-        self.nms_iou_threshold = self.config.get("nms_iou_threshold", 0.45)
-        self.input_size = tuple(self.config.get("input_size", [640, 640]))
-        self.classes = self.config.get("classes", {})
+        if isinstance(config_path, dict):
+            self.config = config_path
+        else:
+            with open(config_path, "r") as f:
+                self.config = yaml.safe_load(f) or {}
+
+        model_block = self.config.get("model", {})
+        self.confidence_threshold = model_block.get(
+            "confidence_threshold", self.config.get("confidence_threshold", 0.5)
+        )
+        self.nms_iou_threshold = model_block.get(
+            "nms_threshold", self.config.get("nms_iou_threshold", 0.45)
+        )
+        self.input_size = tuple(
+            model_block.get("input_size", self.config.get("input_size", [640, 640]))
+        )
+
+        raw_classes = self.config.get("classes", {})
+        if isinstance(raw_classes, list):
+            self.classes = {int(c["id"]): c["name"] for c in raw_classes if "id" in c and "name" in c}
+        else:
+            self.classes = raw_classes
+
         self.asset_classes = self.config.get("asset_classes", [])
         self.context_classes = self.config.get("context_classes", [])
 
@@ -37,10 +53,24 @@ class Detector:
 
     def _load_model(self):
         """Load the YOLO model."""
-        model_path = self.config.get("model_path", "")
-        model_format = self.config.get("model_format", "pytorch")
+        project_root = Path(__file__).resolve().parent.parent
+        model_block = self.config.get("model", {})
+        model_path = model_block.get("path", self.config.get("model_path", ""))
 
-        if not Path(model_path).exists():
+        def _resolve(p_str: str):
+            if not p_str:
+                return None
+            p = Path(p_str)
+            if p.exists():
+                return p
+            cand = project_root / p_str
+            return cand if cand.exists() else None
+
+        resolved = _resolve(model_path)
+        if resolved is None and model_block.get("fallback_path"):
+            resolved = _resolve(model_block["fallback_path"])
+
+        if resolved is None:
             # During development, use a pretrained model as placeholder
             print(f"[Detector] Model not found at {model_path}. Loading pretrained YOLOv8n...")
             try:
@@ -52,8 +82,11 @@ class Detector:
                 self.model = None
         else:
             from ultralytics import YOLO
-            self.model = YOLO(model_path)
-            print(f"[Detector] Model loaded from {model_path}")
+            if resolved.suffix.lower() == ".onnx":
+                self.model = YOLO(str(resolved), task="detect")
+            else:
+                self.model = YOLO(str(resolved))
+            print(f"[Detector] Model loaded from {resolved}")
 
     def detect(self, image: np.ndarray) -> list:
         """

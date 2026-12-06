@@ -34,7 +34,7 @@ doorways:
 
 # Global doorway observer settings (can override ward_defaults.yaml)
 observer_settings:
-  use_depth_sensor: true          # set false if no depth camera available
+  use_depth_sensor: false         # false: current sim bags publish RGB only
   depth_topic: "/camera/depth/image_raw"
-  rgb_topic: "/camera/color/image_raw"
+  rgb_topic: "/benchmark/camera/image/compressed"
   publish_rate_hz: 5
