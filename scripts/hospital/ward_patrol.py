@@ -50,15 +50,19 @@ logger = logging.getLogger(__name__)
 
 def _normalize_detections(raw_dets: list[dict]) -> list[dict]:
     """Convert Detector output keys into standard hospital {x1,y1,x2,y2,class_name,confidence}."""
+    active_classes = {"person", "bed", "doorway", "obstacle", "wheelchair", "stretcher", "wet_floor_sign"}
     norm = []
     for d in raw_dets:
+        cname = d.get("object_class", d.get("class_name", "unknown"))
+        if cname not in active_classes:
+            continue
         x1, y1, x2, y2 = d.get("bbox_xyxy", [0, 0, 0, 0])
         norm.append({
             "x1":         int(x1),
             "y1":         int(y1),
             "x2":         int(x2),
             "y2":         int(y2),
-            "class_name": d.get("object_class", d.get("class_name", "unknown")),
+            "class_name": cname,
             "class_id":   d.get("class_id", -1),
             "confidence": float(d.get("detection_confidence", d.get("confidence", 0.0))),
         })
@@ -193,6 +197,7 @@ class WardPatrolPipeline:
                     doorway_box=dw_box,
                     depth_map=depth_frame,
                     door_state=DoorState.UNKNOWN,
+                    bgr_frame=bgr_frame,
                 )
                 output["doorway"] = obs.to_dict()
                 self._handle_doorway_alerts(obs, active_doorway_id)
@@ -283,7 +288,69 @@ class WardPatrolPipeline:
             return yaml.safe_load(f) or {}
 
 
-def annotate_frame(frame: np.ndarray, result: dict, frame_idx: Optional[int] = None) -> np.ndarray:
+def load_mcap_poses(mcap_path: str) -> Optional[dict]:
+    """
+    Extract time-indexed robot poses (x, y, yaw_deg) from an .mcap ROS2 bag.
+    Prefers /warehouse/ground_truth, falling back to /odom.
+    """
+    mp = Path(mcap_path)
+    if not mp.exists():
+        return None
+    try:
+        from mcap_ros2.reader import read_ros2_messages
+    except ImportError:
+        logger.warning("mcap-ros2-support not installed; skipping pose overlay.")
+        return None
+
+    import math
+
+    gt_pts, odom_pts = [], []
+    for msg in read_ros2_messages(str(mp), topics=["/warehouse/ground_truth", "/odom"]):
+        p = msg.ros_msg.pose.pose.position
+        q = msg.ros_msg.pose.pose.orientation
+        siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
+        cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+        yaw_deg = math.degrees(math.atan2(siny_cosp, cosy_cosp))
+        entry = (msg.log_time_ns, float(p.x), float(p.y), yaw_deg)
+        if msg.channel.topic == "/warehouse/ground_truth":
+            gt_pts.append(entry)
+        else:
+            odom_pts.append(entry)
+
+    pts = gt_pts if gt_pts else odom_pts
+    if not pts:
+        return None
+    pts.sort(key=lambda r: r[0])
+    t0 = pts[0][0]
+    return {
+        "times_s": np.array([(r[0] - t0) / 1e9 for r in pts], dtype=np.float64),
+        "xs":      np.array([r[1] for r in pts], dtype=np.float64),
+        "ys":      np.array([r[2] for r in pts], dtype=np.float64),
+        "yaws":    np.array([r[3] for r in pts], dtype=np.float64),
+    }
+
+
+def lookup_pose_for_frame(
+    poses: Optional[dict], frame_idx: int, total_frames: int
+) -> Optional[tuple[float, float, float]]:
+    """Interpolate (x, y, yaw_deg) for a video frame index."""
+    if not poses or total_frames <= 1:
+        return None
+    times = poses["times_s"]
+    t_query = (frame_idx / max(1, total_frames - 1)) * float(times[-1])
+    x = float(np.interp(t_query, times, poses["xs"]))
+    y = float(np.interp(t_query, times, poses["ys"]))
+    idx = int(np.searchsorted(times, t_query, side="left"))
+    idx = min(max(idx, 0), len(times) - 1)
+    return (x, y, float(poses["yaws"][idx]))
+
+
+def annotate_frame(
+    frame: np.ndarray,
+    result: dict,
+    frame_idx: Optional[int] = None,
+    robot_pose: Optional[tuple[float, float, float]] = None,
+) -> np.ndarray:
     """Draw YOLO boxes + clean dark HUD panel onto a BGR frame."""
     vis = frame.copy()
     color_map = {
@@ -307,7 +374,25 @@ def annotate_frame(frame: np.ndarray, result: dict, frame_idx: Optional[int] = N
     if dw:
         pstate = dw["passage_state"].upper()
         dw_col = (0, 0, 255) if pstate == "BLOCKED" else ((0, 255, 0) if pstate == "CLEAR" else (0, 215, 255))
-        hud_lines.append((f"DOORWAY: {pstate}", dw_col))
+        reasons = dw.get("reasons", {})
+        if pstate == "BLOCKED" and "threshold_occupied" in reasons and not any(k.startswith("obstacle_") for k in reasons):
+            hud_lines.append(("DOORWAY: BLOCKED (unseen)", dw_col))
+        else:
+            hud_lines.append((f"DOORWAY: {pstate}", dw_col))
+
+        # Draw inspected threshold floor strip (Option 5 ROI)
+        fs = dw.get("free_space")
+        if fs and fs.get("threshold_rect"):
+            tx1, ty1, tx2, ty2 = fs["threshold_rect"]
+            if tx2 > tx1 and ty2 > ty1:
+                fs_col = (0, 0, 255) if fs.get("is_obstructed") else (0, 255, 0)
+                cv2.rectangle(vis, (tx1, ty1), (tx2, ty2), fs_col, 2)
+                cv2.putText(
+                    vis,
+                    f"Floor: {fs.get('clear_floor_ratio', 1.0):.0%}",
+                    (tx1, max(20, ty1 - 6)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.52, fs_col, 2,
+                )
     for b in result.get("bed_occupancy", []):
         ostate = b["occupancy_state"].upper()
         b_col = (0, 255, 0) if ostate == "OCCUPIED" else ((0, 140, 255) if ostate == "EMPTY" else (0, 215, 255))
@@ -329,6 +414,29 @@ def annotate_frame(frame: np.ndarray, result: dict, frame_idx: Optional[int] = N
         cv2.putText(vis, text, (24, y_cursor), cv2.FONT_HERSHEY_SIMPLEX, 0.78, col, 2)
         y_cursor += 32
 
+    # Bottom telemetry bar: Robot Position / Coordinates + Active Detection Summary
+    fh, fw = vis.shape[:2]
+    bar_h = 42
+    bot_overlay = vis.copy()
+    cv2.rectangle(bot_overlay, (0, fh - bar_h), (fw, fh), (12, 12, 12), -1)
+    cv2.addWeighted(bot_overlay, 0.72, vis, 0.28, 0, vis)
+    cv2.line(vis, (0, fh - bar_h), (fw, fh - bar_h), (0, 215, 255), 1)
+
+    if robot_pose is not None:
+        rx, ry, ryaw = robot_pose
+        pose_txt = f"ROBOT POS:  X = {rx:+.2f} m   Y = {ry:+.2f} m   Yaw = {ryaw:+.1f} deg"
+    else:
+        pose_txt = "ROBOT POS:  N/A (no .mcap bag for this recording)"
+
+    det_summary = ", ".join(
+        f"{k}:{v}" for k, v in sorted(
+            {d["class_name"]: sum(1 for x in result.get("detections", []) if x["class_name"] == d["class_name"])
+             for d in result.get("detections", [])}.items()
+        )
+    ) or "none"
+    cv2.putText(vis, pose_txt, (18, fh - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 215, 255), 2)
+    cv2.putText(vis, f"Detections: {det_summary}", (fw - 430, fh - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.60, (230, 230, 230), 1)
+
     return vis
 
 
@@ -341,6 +449,7 @@ if __name__ == "__main__":
     parser.add_argument("--det-config", default="config/hospital/detection_config.yaml")
     parser.add_argument("--dw-config",  default="config/hospital/doorway_config.yaml")
     parser.add_argument("--video",      default=None, help="Path to MP4 video file")
+    parser.add_argument("--mcap",       default=None, help="Optional .mcap ROS2 bag for robot pose overlay")
     parser.add_argument("--camera",     type=int, default=0, help="Webcam index if --video omitted")
     parser.add_argument("--output",     default=None, help="Optional annotated MP4 output path")
     parser.add_argument("--step",       type=int, default=1, help="Process every Nth frame")
@@ -358,6 +467,9 @@ if __name__ == "__main__":
     if not cap.isOpened():
         logger.error("Cannot open source: %s", source)
         raise SystemExit(1)
+
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if args.video else 0
+    poses = load_mcap_poses(args.mcap) if args.mcap else None
 
     writer = None
     if args.output:
@@ -393,7 +505,8 @@ if __name__ == "__main__":
             os_val = b["occupancy_state"]
             bed_states[os_val] = bed_states.get(os_val, 0) + 1
 
-        vis = annotate_frame(frame, result, frame_idx=frame_idx)
+        rpose = lookup_pose_for_frame(poses, frame_idx, total_frames) if poses else None
+        vis = annotate_frame(frame, result, frame_idx=frame_idx, robot_pose=rpose)
         if writer:
             writer.write(vis)
         if not args.headless:

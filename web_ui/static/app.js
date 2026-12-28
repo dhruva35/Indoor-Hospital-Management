@@ -121,7 +121,7 @@ async function refreshVideoList() {
     const opt = document.createElement("option");
     opt.value = v.path;
     opt.textContent = v.name;
-    if (v.name === data.current) opt.selected = true;
+    if (v.path === data.current_path) opt.selected = true;
     D.videoSelect.appendChild(opt);
   });
 }

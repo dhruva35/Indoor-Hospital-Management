@@ -162,3 +162,22 @@ class TestDoorwayObserver:
             "clear_width_m", "lock_state", "confidence", "reasons", "frame_index",
         }
         assert required_keys.issubset(set(d.keys()))
+
+    def test_agnostic_unseen_obstacle_blocks_without_yolo_boxes(self, cfg, doorway_box):
+        """Option 5: empty obstacle_boxes + unseen object in RGB frame -> BLOCKED."""
+        img = np.full((480, 640, 3), 215, dtype=np.uint8)
+        # Put unseen brown box in bottom 40% of doorway (y: 260..400, x: 150..350)
+        img[270:400, 140:360] = (40, 90, 170)
+        obs = DoorwayObserver("DW_AGNOSTIC", cfg)
+        result = obs.observe([], doorway_box, depth_map=None, bgr_frame=img)
+        assert result.passage_state == PassageState.BLOCKED
+        assert "threshold_occupied" in result.reasons
+
+    def test_agnostic_clear_floor_confirms_clear_after_3_frames(self, cfg, doorway_box):
+        """Option 5: empty obstacle_boxes + clean floor RGB frame -> CLEAR after 3 frames."""
+        img = np.full((480, 640, 3), 215, dtype=np.uint8)
+        obs = DoorwayObserver("DW_AGNOSTIC", cfg)
+        for _ in range(3):
+            result = obs.observe([], doorway_box, depth_map=None, bgr_frame=img)
+        assert result.passage_state == PassageState.CLEAR
+        assert "free_floor" in result.confidence

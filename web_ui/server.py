@@ -58,6 +58,9 @@ BED_TEMPLATE_PATH  = OVERRIDES_DIR / "bed_template.yaml"
 DEFAULT_SIM_VIDEOS_DIR = Path(
     r"C:\Users\GANGARI DHRUVAVEER\Downloads\Hospital_AIML_Dataset_Lite-20261204T044934Z-1-001\Hospital_AIML_Dataset_Lite\RGB_Videos"
 )
+FINAL_SIM_VIDEOS_DIR = Path(
+    r"C:\Users\GANGARI DHRUVAVEER\Downloads\hospital_aiml_final-20261216T053540Z-1-001\hospital_aiml_final"
+)
 
 for _d in [YOLO_IMAGES_DIR, YOLO_LABELS_DIR, OVERRIDES_DIR]:
     _d.mkdir(parents=True, exist_ok=True)
@@ -92,15 +95,19 @@ CLASS_ID_TO_NAME = {int(c["id"]): c["name"] for c in HOSPITAL_CLASSES}
 
 def discover_videos() -> list[dict]:
     videos = []
-    search_dirs = [DEFAULT_SIM_VIDEOS_DIR, PROJECT_ROOT / "data" / "raw"]
+    search_sources = [
+        ("final", FINAL_SIM_VIDEOS_DIR),
+        ("lite",  DEFAULT_SIM_VIDEOS_DIR),
+        ("raw",   PROJECT_ROOT / "data" / "raw"),
+    ]
     seen = set()
-    for d in search_dirs:
+    for tag, d in search_sources:
         if d.exists():
-            for p in sorted(d.glob("*.mp4")):
+            for p in sorted(d.rglob("*.mp4")):
                 rp = str(p.resolve())
                 if rp not in seen:
                     seen.add(rp)
-                    videos.append({"name": p.name, "path": rp})
+                    videos.append({"name": f"[{tag}] {p.name}", "path": rp})
     return videos
 
 
@@ -148,8 +155,11 @@ class AppState:
         return buf.tobytes()
 
     def sample_stem(self, frame_idx: int) -> str:
-        vid_stem = self.video_path.stem if self.video_path else "frame"
-        return f"{vid_stem}_f{frame_idx:06d}"
+        if not self.video_path:
+            return f"frame_f{frame_idx:06d}"
+        vp_str = str(self.video_path).lower()
+        prefix = "final_" if "hospital_aiml_final" in vp_str else ("lite_" if "dataset_lite" in vp_str else "")
+        return f"{prefix}{self.video_path.stem}_f{frame_idx:06d}"
 
 
 STATE = AppState()
@@ -225,6 +235,7 @@ async def list_videos():
     return {
         "videos": discover_videos(),
         "current": STATE.video_path.name if STATE.video_path else None,
+        "current_path": str(STATE.video_path.resolve()) if STATE.video_path else None,
     }
 
 

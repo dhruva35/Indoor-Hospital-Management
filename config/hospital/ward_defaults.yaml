@@ -11,7 +11,7 @@ ward:
 
 # ---- Bed Occupancy ----
 bed_occupancy:
-  confidence_threshold: 0.60      # min detection confidence to call a bed occupied
+  confidence_threshold: 0.25      # tuned for low-poly sim patients occluded by bed rails
   min_overlap_ratio: 0.30         # IoU of person bbox vs mattress zone to count as in-bed
   consecutive_frames_required: 3  # frames before state is flipped
   empty_hold_seconds: 5.0         # stay "occupied" for N secs after person leaves (avoids flicker)
@@ -24,6 +24,17 @@ doorway:
   consecutive_blocked_frames: 1   # one bad frame = warn immediately
   depth_obstacle_distance_m: 1.5  # obstacle within this range counts as blocking
   recheck_interval_seconds: 2.0
+
+  # Option 5: Class-agnostic doorway threshold free-space gate (RGB fallback when no depth)
+  enable_agnostic_freespace: true
+  threshold_band_bottom_ratio: 0.30     # inspect bottom 30% sill strip (avoids beds deep inside room)
+  threshold_side_trim_ratio: 0.10       # trim 10% left/right to exclude door posts
+  min_clear_floor_ratio: 0.55           # >= 55% clear floor pixels required (tolerates door leaves/flat mats)
+  max_chroma_diff: 12.0                 # CIE Lab a/b chroma tolerance (ignores shadows, catches pastel/colored objects)
+  max_lightness_diff: 65.0              # CIE Lab L lightness tolerance
+  max_threshold_edge_density: 0.045     # max Canny edge fraction allowed in threshold band
+  max_vertical_edge_density: 0.035      # max Sobel-X vertical edge fraction (catches standing objects)
+  max_floor_sample_edge_density: 0.08   # guard so obstacles near bumper don't poison floor sample
 
 # ---- Restricted Sign Reader ----
 sign_reader:

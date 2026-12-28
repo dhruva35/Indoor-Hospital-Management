@@ -8,7 +8,7 @@ model:
   path: "models/hospital/yolo_hospital.onnx"       # swap when available
   fallback_path: "models/yolo_best.onnx"            # use container base as fallback
   input_size: [640, 640]
-  confidence_threshold: 0.45
+  confidence_threshold: 0.25
   nms_threshold: 0.50
   device: "cpu"                                     # or "cuda" if GPU present
 

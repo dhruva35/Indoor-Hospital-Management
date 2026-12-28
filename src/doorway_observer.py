@@ -21,6 +21,8 @@ from typing import Optional
 
 import numpy as np
 
+from src.free_space_checker import ThresholdFreeSpaceChecker
+
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -54,6 +56,7 @@ class DoorwayObservation:
     confidence: dict = field(default_factory=dict)
     reasons: dict  = field(default_factory=dict)
     frame_index: int = 0
+    free_space: Optional[dict] = None
 
     def to_dict(self) -> dict:
         return {
@@ -66,6 +69,7 @@ class DoorwayObservation:
             "confidence":    self.confidence,
             "reasons":       self.reasons,
             "frame_index":   self.frame_index,
+            "free_space":    self.free_space,
         }
 
 
@@ -78,6 +82,8 @@ def decide_passage(
     doorway_box: dict,
     depth_map: Optional[np.ndarray],
     cfg: dict,
+    bgr_frame: Optional[np.ndarray] = None,
+    free_space_checker: Optional[ThresholdFreeSpaceChecker] = None,
 ) -> tuple[PassageState, Optional[float], dict]:
     """
     Pure function: determine passage state from detection boxes.
@@ -160,9 +166,22 @@ def decide_passage(
             metres_per_px = (2 * median_depth * np.tan(hfov_rad / 2)) / frame_width_px
             clear_width_m = round(dw_width_px * metres_per_px, 2)
 
+    # --- Class-agnostic free-space check (Option 5 Hybrid, RGB fallback when no depth) ---
+    agnostic_blocked = False
+    if (
+        bgr_frame is not None
+        and depth_map is None
+        and cfg.get("enable_agnostic_freespace", True)
+    ):
+        checker = free_space_checker or ThresholdFreeSpaceChecker(cfg)
+        fs_res = checker.check(bgr_frame, doorway_box)
+        if fs_res.is_obstructed:
+            agnostic_blocked = True
+            reasons["threshold_occupied"] = f"Class-agnostic obstacle ({fs_res.reason})"
+
     # --- Final decision ---
-    if overlapping or depth_blocked:
-        if clear_width_m is not None and clear_width_m >= min_clear and not depth_blocked:
+    if overlapping or depth_blocked or agnostic_blocked:
+        if clear_width_m is not None and clear_width_m >= min_clear and not depth_blocked and not agnostic_blocked:
             # Obstacle exists but enough space remains beside it
             return PassageState.BLOCKED, clear_width_m, reasons
         return PassageState.BLOCKED, clear_width_m, reasons
@@ -196,6 +215,7 @@ class DoorwayObserver:
         self._required_clear: int = cfg.get("consecutive_clear_frames", 3)
         self._last_state: PassageState = PassageState.UNKNOWN
         self._frame_index: int = 0
+        self._free_space_checker = ThresholdFreeSpaceChecker(cfg)
 
     def observe(
         self,
@@ -203,13 +223,21 @@ class DoorwayObserver:
         doorway_box: dict,
         depth_map: Optional[np.ndarray] = None,
         door_state: DoorState = DoorState.UNKNOWN,
+        bgr_frame: Optional[np.ndarray] = None,
     ) -> DoorwayObservation:
         """Process one frame and return a DoorwayObservation."""
         self._frame_index += 1
 
         raw_state, clear_width_m, reasons = decide_passage(
-            obstacle_boxes, doorway_box, depth_map, self.cfg
+            obstacle_boxes,
+            doorway_box,
+            depth_map,
+            self.cfg,
+            bgr_frame=bgr_frame,
+            free_space_checker=self._free_space_checker,
         )
+        fs_last = self._free_space_checker.last_result
+        free_space_meta = fs_last.to_dict() if (bgr_frame is not None and fs_last is not None) else None
 
         # Multi-frame confirmation logic
         if raw_state == PassageState.CLEAR:
@@ -235,6 +263,8 @@ class DoorwayObserver:
             "passage": round(self._consecutive_clear / self._required_clear, 2)
             if raw_state == PassageState.CLEAR else 0.0,
         }
+        if free_space_meta is not None:
+            confidence["free_floor"] = free_space_meta["clear_floor_ratio"]
 
         return DoorwayObservation(
             doorway_id=self.doorway_id,
@@ -246,9 +276,11 @@ class DoorwayObserver:
             confidence=confidence,
             reasons=reasons,
             frame_index=self._frame_index,
+            free_space=free_space_meta,
         )
 
     def reset(self) -> None:
         """Call when robot leaves doorway vicinity."""
         self._consecutive_clear = 0
         self._last_state = PassageState.UNKNOWN
+        self._free_space_checker.reset()
