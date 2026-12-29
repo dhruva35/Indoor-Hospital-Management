@@ -23,15 +23,20 @@ class ImageQualityChecker:
     """
 
     def __init__(self, config_path: str = "config/evidence_config.yaml"):
-        cfg_file = Path(config_path)
-        if not cfg_file.exists():
-            candidate = Path(__file__).resolve().parent.parent / config_path
-            if candidate.exists():
-                cfg_file = candidate
+        if isinstance(config_path, dict):
+            config = config_path
+        else:
+            cfg_file = Path(config_path)
+            if not cfg_file.exists():
+                candidate = Path(__file__).resolve().parent.parent / config_path
+                if candidate.exists():
+                    cfg_file = candidate
+            if cfg_file.exists():
+                with open(cfg_file, "r", encoding="utf-8") as f:
+                    config = yaml.safe_load(f) or {}
+            else:
+                config = {}
 
-        with open(cfg_file, "r") as f:
-            config = yaml.safe_load(f)
-        
         self.min_blur_score = config.get("min_blur_score", 100.0)
         self.min_brightness = config.get("min_brightness", 40)
         self.max_brightness = config.get("max_brightness", 220)

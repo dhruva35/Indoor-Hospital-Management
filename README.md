@@ -27,13 +27,62 @@ Deferred: IV Drip Monitor, Vitals OCR, Urine Bag Reader, Cannula Inspector.
 
 ## ROS2 Topics Published
 
-| Topic | Rate | Description |
+| Topic | Type | Description |
 |---|---|---|
-| `/perception/doorway_observation` | 5–10 Hz | Doorway state + passage clearance |
-| `/perception/hazard_observations` | On detect | Restricted signs found |
-| `/perception/bed_occupancy` | Per patrol cycle | Per-bed occupancy state |
-| `/perception/view_quality` | Per frame | Image quality gate result |
-| `/perception/tracks` | 5 Hz | Approaching person/trolley |
+| `/perception/doorway_observation` | `std_msgs/String` (JSON) | Doorway passage state + Option 5 free-space ratio + `robot_pose` |
+| `/perception/bed_occupancy` | `std_msgs/String` (JSON) | Per-bed occupancy state + `robot_pose` |
+| `/perception/detections` | `std_msgs/String` (JSON) | Active detections + alerts + `robot_pose` |
+| `/perception/view_quality` | `std_msgs/String` (JSON) | Image quality gate result per frame |
+| `/perception/hazard_observations` | `std_msgs/String` (JSON) | Restricted signs found (only when `scan_signs:=true`) |
+| `/perception/annotated/compressed` | `sensor_msgs/CompressedImage` | Optional JPEG debug overlay (encoded only when subscribed) |
+
+## ROS 2 Jazzy Integration (WSL2 / Ubuntu 24.04 / Docker)
+
+This repository is packaged directly as an `ament_python` ROS 2 Jazzy package (`hospital_ward_monitor`). It uses the same network convention as the navigation stack (`ROS_DOMAIN_ID=190`, `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`).
+
+> **Important:** `models/hospital/yolo_hospital.onnx` is gitignored. Place the trained ONNX model at `models/hospital/yolo_hospital.onnx` before building, or pass `model_path:=/abs/path/to/yolo_hospital.onnx` at launch time.
+
+### Option A: Build & Run in WSL2 Ubuntu 24.04
+
+```bash
+# 1. Source ROS 2 Jazzy + your CPU Python venv (created with --system-site-packages)
+source /opt/ros/jazzy/setup.bash
+source ~/hospital_venv/bin/activate
+export PYTHONPATH="$(python3 -c 'import site; print(site.getsitepackages()[0])'):${PYTHONPATH:-}"
+export ROS_DOMAIN_ID=190
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+
+# 2. Link this repo into a colcon workspace and build
+mkdir -p ~/hospital_ws/src
+ln -s /path/to/HOSPITAL_Ward_Monitor ~/hospital_ws/src/hospital_ward_monitor
+cd ~/hospital_ws
+colcon build --packages-select hospital_ward_monitor
+source ~/hospital_ws/install/setup.bash
+
+# 3. Launch (default: uncompressed raw camera topic from hospital_aiml_final bags)
+ros2 launch hospital_ward_monitor hospital_perception.launch.py
+
+# 4. Launch for compressed camera bags (Hospital_AIML_Dataset_Lite bags)
+ros2 launch hospital_ward_monitor hospital_perception.launch.py \
+  image_topic:=/benchmark/camera/image/compressed \
+  image_type:=compressed
+```
+
+### Test with `.mcap` Bag Replay
+
+In a second terminal (with `ROS_DOMAIN_ID=190` and `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`):
+
+```bash
+ros2 bag play /path/to/01_doorway_clear
+ros2 topic echo /perception/doorway_observation
+```
+
+### Option B: Lightweight CPU-only Docker Container
+
+```bash
+docker build -t hospital_ward_monitor:jazzy .
+docker run --rm --network host hospital_ward_monitor:jazzy
+```
 
 ## Quick Start (Standalone — no ROS2 needed)
 

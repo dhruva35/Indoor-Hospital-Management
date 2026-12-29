@@ -279,7 +279,9 @@ class WardPatrolPipeline:
                 self.alert_engine.resolve(bed_id, "bed_empty_unexpected")
 
     @staticmethod
-    def _load_yaml(path: str) -> dict:
+    def _load_yaml(path) -> dict:
+        if isinstance(path, dict):
+            return path
         p = Path(path)
         if not p.exists():
             logger.warning("Config not found: %s — using empty dict", path)
